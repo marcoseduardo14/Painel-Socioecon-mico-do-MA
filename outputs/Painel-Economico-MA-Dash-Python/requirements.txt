@@ -1,0 +1,4 @@
+dash>=3.0
+pandas>=2.2
+plotly>=5.0
+requests>=2.31

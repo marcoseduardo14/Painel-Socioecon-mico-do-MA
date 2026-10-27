@@ -1,0 +1,217 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap');
+
+:root {
+    --ink: #19342d;
+    --muted: #687b74;
+    --green: #17624f;
+    --green-deep: #104638;
+    --green-pale: #eaf3ee;
+    --line: #dce7e1;
+    --surface: #ffffff;
+    --canvas: #f4f7f4;
+}
+
+body {
+    color: var(--ink);
+    background-color: var(--canvas);
+    background-image: repeating-linear-gradient(0deg, transparent, transparent 39px, rgba(25, 52, 45, .025) 40px), repeating-linear-gradient(90deg, transparent, transparent 39px, rgba(25, 52, 45, .025) 40px);
+    font-family: 'DM Sans', 'Segoe UI', sans-serif;
+}
+
+.panel-navbar {
+    background-color: var(--green-deep) !important;
+    border-bottom: 3px solid #cf765e;
+    box-shadow: 0 2px 12px rgba(16, 54, 43, .12);
+}
+
+.panel-navbar .navbar-brand {
+    font-family: 'Manrope', 'Segoe UI', sans-serif;
+    font-size: 1rem;
+}
+
+.dashboard-container {
+    max-width: 1480px;
+    padding-right: clamp(16px, 3vw, 42px);
+    padding-left: clamp(16px, 3vw, 42px);
+}
+
+.dashboard-intro {
+    padding: 2.2rem 0 1.5rem;
+    margin-bottom: 1.25rem;
+    border-bottom: 1px solid var(--line);
+}
+
+.eyebrow {
+    margin-bottom: .45rem;
+    color: var(--green);
+    font-size: .72rem;
+    font-weight: 700;
+    letter-spacing: .12em;
+}
+
+.dashboard-title {
+    margin: 0;
+    color: var(--ink);
+    font-family: 'Manrope', 'Segoe UI', sans-serif;
+    font-size: clamp(1.8rem, 3vw, 2.5rem);
+    font-weight: 800;
+}
+
+.dashboard-subtitle,
+.section-caption {
+    margin: .45rem 0 0;
+    color: var(--muted);
+}
+
+.filter-panel {
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    box-shadow: 0 5px 18px rgba(25, 52, 45, .045);
+}
+
+.filter-panel .form-control,
+.filter-panel .Select-control,
+.filter-panel .Select__control {
+    border-color: var(--line);
+    border-radius: 6px;
+}
+
+.metric-card {
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    box-shadow: 0 4px 14px rgba(25, 52, 45, .04);
+}
+
+.metric-card .card-body {
+    padding: 1rem 1.1rem;
+    border-left: 3px solid var(--green);
+}
+
+.metric-card small:first-child {
+    color: var(--muted);
+    font-weight: 600;
+}
+
+.metric-card h3 {
+    margin: .45rem 0 .15rem !important;
+    color: var(--green-deep);
+    font-family: 'Manrope', 'Segoe UI', sans-serif;
+    font-size: 1.55rem;
+    font-weight: 800;
+}
+
+.metric-reference {
+    display: block;
+    margin-top: .35rem;
+    color: var(--muted);
+    font-size: .74rem;
+    line-height: 1.35;
+}
+
+.metric-change {
+    min-height: 1.1rem;
+    margin-top: .15rem;
+    color: var(--ink);
+    font-size: .75rem;
+    font-weight: 700;
+    line-height: 1.35;
+}
+
+.metric-sparkline {
+    height: 58px;
+    margin-top: .25rem;
+}
+
+.section-title {
+    padding-top: .35rem;
+    color: var(--ink);
+    font-family: 'Manrope', 'Segoe UI', sans-serif;
+    font-size: 1.45rem;
+    font-weight: 800;
+}
+
+.section-heading {
+    color: var(--ink);
+    font-family: 'Manrope', 'Segoe UI', sans-serif;
+    font-size: 1rem;
+    font-weight: 700;
+}
+
+.quality-note {
+    padding: .55rem 0 .55rem .75rem;
+    border-left: 3px solid #8b9b94;
+    color: var(--muted);
+    font-size: .84rem;
+}
+
+.quality-warning {
+    border-left-color: #bd7054;
+    color: #85503e;
+}
+
+.quality-success {
+    border-left-color: var(--green);
+    color: var(--green-deep);
+}
+
+.quality-neutral {
+    border-left-color: #899a93;
+    color: #5c6e67;
+}
+
+.disclaimer-note {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .3rem .65rem;
+    align-items: baseline;
+    margin: .85rem 0;
+    padding: .7rem 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: .88rem;
+}
+
+.disclaimer-label {
+    color: var(--green-deep);
+    font-weight: 700;
+}
+
+.btn-success {
+    background-color: var(--green) !important;
+    border-color: var(--green) !important;
+}
+
+.btn-outline-success {
+    color: var(--green) !important;
+    border-color: #9db9ad !important;
+}
+
+.btn-success:hover,
+.btn-outline-success:hover {
+    background-color: var(--green-deep) !important;
+    border-color: var(--green-deep) !important;
+    color: #fff !important;
+}
+
+.dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner th {
+    color: var(--ink);
+}
+
+@media (max-width: 767px) {
+    .dashboard-intro {
+        padding-top: 1.5rem;
+    }
+
+    .navbar-text {
+        display: none;
+    }
+
+    .metric-card h3 {
+        font-size: 1.3rem;
+    }
+}
