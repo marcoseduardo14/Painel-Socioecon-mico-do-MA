@@ -58,7 +58,10 @@ def fetch_municipalities(indicator_id):
 		if raw_value == "-":
 			continue
 		value = _parse_value(raw_value, series["scale"])
-		observations.append((_reference_date(row["D3C"], series.get("period_type", "annual")), value, response.url, row["D1N"]))
+		observations.append((
+			_reference_date(row["D3C"], series.get("period_type", "annual")),
+			value, response.url, row["D1N"], row.get("D1C"),
+		))
 
 	if not observations:
 		raise ValueError(f"SIDRA não retornou dados municipais para {indicator_id}")

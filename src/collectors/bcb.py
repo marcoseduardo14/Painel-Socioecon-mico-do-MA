@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 import requests
 
-SERIES = {"selic": 432, "cambio_usd": 1, "ipca": 433}
+SERIES = {"selic": 432, "cambio_usd": 1, "ipca": 433, "credito_pf": 20542}
 BASE_URL = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.{code}/dados"
 
 def fetch(indicator_id, days=365):

@@ -8,7 +8,7 @@ from calendar import monthrange
 from datetime import date, timedelta
 from pathlib import Path
 
-from src.catalog import CATALOG
+from src.catalog import CATALOG, NATIONAL_INDICATORS
 from src.database import Database
 
 BASE_VALUES = {
@@ -46,13 +46,18 @@ def main():
         for position, indicator in enumerate(CATALOG):
             base = BASE_VALUES[indicator["id"]]
             points = timeline(indicator["frequency"])
+            municipality = "Brasil" if indicator["id"] in NATIONAL_INDICATORS else "Maranhão"
+            if municipality == "Brasil":
+                db.delete_demo_observations(indicator["id"], "Maranhão")
             for index, reference in enumerate(points):
                 # Tendência suave + sazonalidade, sem pretensão de representar valores oficiais.
                 rate = 0.006 + (position % 5) * 0.002
                 seasonality = base * 0.025 * __import__("math").sin(index / 3.3 + position)
                 value = max(0, base * (1 + rate * index) + seasonality)
-                db.upsert(indicator["id"], reference.isoformat(), round(value, 4),
-                          "demo://dados-sinteticos", run)
+                db.upsert_demo(
+                    indicator["id"], reference.isoformat(), round(value, 4), run,
+                    municipality=municipality,
+                )
         db.finish_run(run, "success", "Séries sintéticas para os 31 indicadores; não são dados oficiais")
     except Exception as exc:
         db.finish_run(run, "failed", str(exc))
