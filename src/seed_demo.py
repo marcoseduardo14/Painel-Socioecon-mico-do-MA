@@ -14,7 +14,7 @@ from src.database import Database
 BASE_VALUES = {
     "selic": 11.5, "cambio_usd": 5.1, "credito_pf": 28500, "pib": 145000,
     "ipca": 0.45, "desemprego": 8.6, "populacao": 7080000, "arrecadacao": 1800,
-    "icms": 950, "fpm": 420, "idh": 0.64, "desenvolvimento": 0.58,
+    "icms": 950, "fpm": 420, "idh": 0.64,
     "transferencias": 870, "convenios": 110, "pd_projetos": 230, "bolsas": 1700,
     "frota": 1980000, "infracoes": 10400, "turistas": 168000, "receita_turismo": 290,
     "exportacoes": 350, "importacoes": 92, "saldo_comercial": 258,
@@ -58,7 +58,7 @@ def main():
                     indicator["id"], reference.isoformat(), round(value, 4), run,
                     municipality=municipality,
                 )
-        db.finish_run(run, "success", "Séries sintéticas para os 31 indicadores; não são dados oficiais")
+        db.finish_run(run, "success", "Séries sintéticas para os indicadores demonstráveis; não são dados oficiais")
     except Exception as exc:
         db.finish_run(run, "failed", str(exc))
         raise

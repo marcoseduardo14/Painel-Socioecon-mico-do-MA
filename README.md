@@ -69,6 +69,13 @@ As saídas ficam em `logs\collection-AAAA-MM-DD.log`, e os resultados detalhados
 no banco e são mostrados no painel. O computador precisa estar ligado e o usuário conectado para
 a tarefa executar; a tarefa não exige privilégios de administrador.
 
+O painel exibe a última tentativa registrada, o horário convertido para Brasília, a referência
+mais recente disponível e a periodicidade publicada de cada série. A coleta diária não significa
+que a fonte publique dados diariamente. A janela de frescor é uma heurística interna: 14 dias
+para séries diárias, 75 para mensais, 150 para bimestrais/trimestrais e 900 para anuais; não é um
+prazo de atualização garantido pelas fontes. A referência passa a “atrasada” quando supera 1,5
+vez a janela esperada.
+
 Para remover a tarefa:
 
 ```powershell
@@ -81,7 +88,7 @@ pela fonte.
 
 ## Fontes e cobertura
 
-O catálogo (`src/catalog.py`) contém 31 indicadores. Quinze têm coleta oficial ativa:
+O catálogo (`src/catalog.py`) contém 30 indicadores. Vinte e dois têm coleta oficial ativa:
 
 - BCB: Selic, câmbio, crédito para pessoas físicas (saldo da carteira, SGS série 20542) e
   IPCA, todos nacionais e armazenados como `Brasil`. Crédito PF é um saldo nominal nacional,
@@ -96,13 +103,47 @@ O catálogo (`src/catalog.py`) contém 31 indicadores. Quinze têm coleta oficia
 - Comex Stat: exportações e importações mensais do Maranhão, em valor FOB (US$ milhões), e
 	saldo comercial derivado da diferença entre os dois fluxos. A coleta consulta o histórico
 	mensal desde 1997 e respeita os limites temporários da API.
+- SENATRAN/RENAVAM: frota mensal por município, agregada do arquivo oficial do Ministério dos
+	Transportes. O arquivo compactado mais recente tem aproximadamente 137 MB; o coletor guarda
+	o identificador do recurso e só baixa novamente quando uma nova publicação é disponibilizada.
+- SENATRAN/RENAINF: quantidade mensal de infrações de trânsito com Notificação de Penalidade
+	emitidas no Maranhão, agregada pela UF de jurisdição do veículo. A série é estadual e não
+	representa todas as ocorrências registradas pelo Detran-MA. O coletor utiliza os CSVs mensais
+	oficiais e evita repetir o mesmo recurso.
+- EPE: consumo mensal de energia elétrica agregado diretamente por UF na tabela
+  `CONSUMO E NUMCONS SAM UF`; o coletor soma as categorias de consumo do Maranhão em MWh e usa
+  o ETag do arquivo para evitar novos downloads quando a publicação não muda. A tabela cobre
+  janeiro de 2004 até o penúltimo mês publicado.
+- Tesouro Transparente: FPM mensal somado para os 217 municípios do Maranhão a partir do CSV
+  oficial “FPM por município”. Os valores são nominais distribuídos, em R$; não representam o
+  saldo líquido após retenções. O coletor verifica ETag/Last-Modified antes de baixar o arquivo.
+- Portal da Transparência: transferências federais recebidas e convênios vinculados ao Maranhão.
+  A coleta exige `PORTAL_TRANSPARENCIA_API_KEY` no ambiente, consulta os endpoints oficiais
+  mensais em uma janela móvel de 24 meses e agrega os valores em milhões de reais. Transferências
+  usam `anoMes`; convênios usam `dataReferencia` ou, na ausência desta, `dataInicioVigencia`.
+  Chaves inválidas ou indisponibilidade da API são registradas como falha, sem apagar dados
+  anteriormente coletados.
+- Data IMESC: IDHM estadual e municipal via indicador 875; valores de 2000 e 2010, periodicidade
+  decenal, escala de 0 a 1. O portal não publica valor de 2020. A coleta consulta os escopos
+  estadual e municipal e valida os 217 códigos municipais.
 
-Dezesseis indicadores continuam sem coleta ativa: FPM, IDH, desenvolvimento, transferências,
-convênios, P&D, bolsas, frota, infrações, turismo, receitas
-de turismo, empregos formais, mortalidade infantil, leitos, saneamento e energia. Alguns exigem
-credencial, arquivos oficiais periódicos ou uma definição melhor de série e abrangência. O
-catálogo identifica os indicadores sem coleta automatizada validada. Quando houver dados de
-demonstração, eles são rotulados como sintéticos e não devem ser usados como estatística oficial.
+Oito indicadores continuam sem coleta ativa: P&D, bolsas, turismo,
+receitas de turismo, empregos formais, mortalidade infantil, leitos e saneamento.
+Alguns exigem credencial, arquivos oficiais periódicos ou uma definição melhor de série e
+abrangência. A validação do FAPEMA/CNPq confirmou que o portal da FAPEMA oferece editais,
+notícias e calendários de pagamento, mas não uma série agregada por mês de projetos ou bolsas;
+por isso essas duas séries permanecem sem coleta automática validada. O catálogo identifica os
+indicadores sem coleta automatizada validada. Quando houver dados de demonstração, eles são
+rotulados como sintéticos e não devem ser usados como estatística oficial.
+
+DATASUS, CNES e SNIS também continuam sem coleta ativa neste painel. Mortalidade infantil exige
+uma definição consistente de taxa e período no SIM/TABNET; leitos exige separar estoque,
+habilitação e tipo de leito no CNES. No SNIS, a cobertura anual e a disponibilidade de dados
+municipais consolidados estão confirmadas, mas a definição única de saneamento ainda não está
+homologada: é necessário escolher o indicador oficial de água, esgoto ou ambos e validar seu código,
+fórmula, período e tratamento dos municípios sem declaração. Os dados oficiais existem, mas não
+havia, nesta validação, um contrato estável já comprovado para ativar as séries sem risco de
+unidade ou cobertura incorreta.
 
 O IPCA disponível é nacional, não uma taxa exclusiva do Maranhão. Não confunda frequência de
 coleta com período de referência: por exemplo, o PIB mais recente pode ser de anos anteriores
@@ -110,10 +151,11 @@ ao dia em que foi coletado. Antes de ativar novas fontes, valide endpoint, unida
 período e termos de uso.
 
 A aba **Consultar por período** mostra somente indicadores com coleta automática oficial ativa.
-Ela usa os registros gravados pelos conectores BCB, IBGE/SIDRA, SICONFI e Comex Stat, informa a
-fonte, o identificador da série e a última tentativa de coleta, e permite abrir o endereço oficial
-da consulta quando disponível. Essa aba não consulta as fontes em tempo real: os dados refletem a
-última coleta gravada; séries nacionais do BCB são consultadas para o Brasil.
+Ela usa os registros gravados pelos conectores BCB, IBGE/SIDRA, SICONFI, Comex Stat,
+SENATRAN/RENAVAM e EPE, informa a fonte, o identificador da série e a última tentativa de coleta,
+e permite abrir o endereço oficial da consulta quando disponível. Essa aba não consulta as fontes
+em tempo real: os dados refletem a última coleta gravada; séries nacionais do BCB são consultadas
+para o Brasil.
 
 O mapa usa as malhas municipais e códigos IBGE obtidos do serviço oficial de malhas do IBGE
 (`assets/ma_municipalities.geojson`). A coleta grava os códigos municipais quando disponíveis

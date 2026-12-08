@@ -17,6 +17,7 @@ class Database:
         with self.connection() as c:
             c.executescript("""
             CREATE TABLE IF NOT EXISTS collection_runs (id INTEGER PRIMARY KEY, source TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, status TEXT NOT NULL, detail TEXT);
+            CREATE TABLE IF NOT EXISTS collection_checkpoints (source_key TEXT PRIMARY KEY, resource_id TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS observations (id INTEGER PRIMARY KEY, indicator_id TEXT NOT NULL, municipality TEXT NOT NULL DEFAULT 'Maranhão', municipality_code TEXT, reference_date TEXT NOT NULL, value REAL NOT NULL, source_url TEXT NOT NULL, collected_at TEXT NOT NULL, run_id INTEGER, UNIQUE(indicator_id, municipality, reference_date), FOREIGN KEY(run_id) REFERENCES collection_runs(id));
             """)
             columns = {row["name"] for row in c.execute("PRAGMA table_info(observations)")}
@@ -24,6 +25,22 @@ class Database:
                 c.execute("ALTER TABLE observations ADD COLUMN municipality_code TEXT")
             c.execute("CREATE INDEX IF NOT EXISTS idx_observations_municipality_code ON observations(municipality, municipality_code)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_observations_reference_date ON observations(reference_date)")
+    def collection_checkpoint(self, source_key):
+        with self.connection() as c:
+            row = c.execute(
+                "SELECT resource_id FROM collection_checkpoints WHERE source_key=?",
+                (source_key,),
+            ).fetchone()
+        return row["resource_id"] if row else None
+    def set_collection_checkpoint(self, source_key, resource_id):
+        with self.connection() as c:
+            c.execute(
+                "INSERT INTO collection_checkpoints(source_key,resource_id,updated_at) "
+                "VALUES (?,?,datetime('now')) "
+                "ON CONFLICT(source_key) DO UPDATE SET "
+                "resource_id=excluded.resource_id,updated_at=excluded.updated_at",
+                (source_key, resource_id),
+            )
     def start_run(self, source):
         with self.connection() as c:
             cur=c.execute("INSERT INTO collection_runs(source,started_at,status) VALUES (?,datetime('now'),'running')", (source,)); return cur.lastrowid
@@ -74,6 +91,19 @@ class Database:
             query += " AND source_url NOT LIKE 'demo://%'"
         query += " ORDER BY reference_date"
         with self.connection() as c: return pd.read_sql_query(query, c, params=params)
+    def latest_public_observation(self, indicator_id, municipality=None):
+        query = (
+            "SELECT municipality,reference_date,collected_at FROM observations "
+            "WHERE indicator_id=? AND source_url NOT LIKE 'demo://%'"
+        )
+        params = [indicator_id]
+        if municipality is not None:
+            query += " AND municipality=?"
+            params.append(municipality)
+        query += " ORDER BY reference_date DESC,collected_at DESC LIMIT 1"
+        with self.connection() as c:
+            row = c.execute(query, params).fetchone()
+        return dict(row) if row else None
     def municipal_observations(self, indicator_id, include_demo=False):
         query = "SELECT municipality,municipality_code,reference_date,value,source_url,collected_at FROM observations WHERE indicator_id=? AND municipality LIKE '% - MA'"
         params = [indicator_id]

@@ -147,6 +147,7 @@ body {
 
 .overview-chart-card {
     overflow: hidden;
+    min-height: 320px;
     border: 1px solid var(--line);
     border-radius: 9px;
     background: var(--surface);
@@ -167,7 +168,9 @@ body {
 }
 
 .overview-chart {
-    height: 280px;
+    height: 280px !important;
+    min-height: 280px;
+    flex: 0 0 280px;
 }
 
 .section-title {
@@ -253,6 +256,32 @@ body {
 
 .dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner th {
     color: var(--ink);
+}
+
+.dash-table-container {
+    width: 100%;
+    max-width: 100%;
+    margin-top: .75rem;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+}
+
+.dash-table-container .dash-spreadsheet-container {
+    width: 100%;
+}
+
+.dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner th,
+.dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner td {
+    font-family: 'DM Sans', 'Segoe UI', sans-serif;
+    line-height: 1.4;
+}
+
+.dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner th {
+    background-color: var(--green-pale) !important;
+    color: var(--green-deep) !important;
+    font-weight: 700 !important;
 }
 
 :focus-visible {

@@ -22,37 +22,12 @@ db = Database(BASE_DIR / "data" / "painel.db")
 db.initialize()
 
 
-def _ring_signed_area(ring):
-    return sum(
-        ring[index][0] * ring[index + 1][1] - ring[index + 1][0] * ring[index][1]
-        for index in range(len(ring) - 1)
-    )
-
-
-def _orient_ring_for_plotly(ring, clockwise):
-    is_clockwise = _ring_signed_area(ring) < 0
-    return ring if is_clockwise == clockwise else ring[::-1]
-
-
-def _orient_geojson_for_plotly(feature_collection):
-    # Plotly's geographic renderer uses D3's winding convention, opposite to RFC 7946.
-    for feature in feature_collection["features"]:
-        geometry = feature["geometry"]
-        polygons = [geometry["coordinates"]] if geometry["type"] == "Polygon" else geometry["coordinates"]
-        for polygon in polygons:
-            polygon[0] = _orient_ring_for_plotly(polygon[0], clockwise=True)
-            for index in range(1, len(polygon)):
-                polygon[index] = _orient_ring_for_plotly(polygon[index], clockwise=False)
-    return feature_collection
-
-
-MAP_GEOJSON = _orient_geojson_for_plotly(
-    json.loads((BASE_DIR / "assets" / "ma_municipalities.geojson").read_text(encoding="utf-8"))
-)
 PLOTLY_CALLBACK_LOCK = RLock()
 MUNICIPALITY_CODES = {
     f"{feature['properties']['name']} - MA": feature["properties"]["code"]
-    for feature in MAP_GEOJSON["features"]
+    for feature in json.loads(
+        (BASE_DIR / "assets" / "ma_municipalities.geojson").read_text(encoding="utf-8")
+    )["features"]
 }
 db.backfill_municipality_codes({"Maranhão": "21", **MUNICIPALITY_CODES})
 
@@ -64,12 +39,26 @@ OFFICIAL_HOSTS = {
     "api.bcb.gov.br",
     "api-comexstat.mdic.gov.br",
     "apidatalake.tesouro.gov.br",
+    "dados.transportes.gov.br",
+    "www.tesourotransparente.gov.br",
+    "www.epe.gov.br",
+    "dataimesc.imesc.ma.gov.br",
+    "api.portaldatransparencia.gov.br",
+    "portaldatransparencia.gov.br",
+}
+FRESHNESS_WINDOWS = {
+    "Diária": 14,
+    "Mensal": 75,
+    "Bimestral": 150,
+    "Trimestral": 150,
+    "Anual": 900,
+    "Decenal": 4000,
 }
 
 THEMES = {
     "Economia e comércio": {"selic", "cambio_usd", "credito_pf", "pib", "ipca", "exportacoes", "importacoes", "saldo_comercial"},
     "Trabalho e renda": {"desemprego", "empregos_formais", "renda"},
-    "População e desenvolvimento": {"populacao", "idh", "desenvolvimento", "pobreza", "escolaridade", "mortalidade_infantil"},
+    "População e desenvolvimento": {"populacao", "idh", "pobreza", "escolaridade", "mortalidade_infantil"},
     "Finanças públicas": {"arrecadacao", "icms", "fpm", "transferencias", "convenios"},
     "Infraestrutura e serviços": {"frota", "infracoes", "leitos", "saneamento", "energia"},
     "Turismo e ciência": {"pd_projetos", "bolsas", "turistas", "receita_turismo"},
@@ -98,13 +87,7 @@ def reference_freshness(reference_date, frequency, today=None):
     if pd.isna(parsed):
         return "sem referência válida"
     age_days = ((today or date.today()) - parsed.date()).days
-    expected_days = {
-        "Diária": 14,
-        "Mensal": 75,
-        "Bimestral": 150,
-        "Trimestral": 150,
-        "Anual": 900,
-    }.get(frequency, 365)
+    expected_days = FRESHNESS_WINDOWS.get(frequency, 365)
     if age_days <= expected_days:
         return "dentro da janela esperada"
     if age_days <= expected_days * 1.5:
@@ -157,8 +140,10 @@ def format_reference(reference_date, frequency):
     parsed = pd.to_datetime(reference_date, errors="coerce")
     if pd.isna(parsed):
         return "-"
-    if frequency == "Anual":
+    if frequency in {"Anual", "Decenal"}:
         return str(parsed.year)
+    if frequency == "Bimestral":
+        return f"{(parsed.month + 1) // 2}º bim/{parsed.year}"
     if frequency == "Trimestral":
         return f"{parsed.quarter}º tri/{parsed.year}"
     if frequency == "Mensal":
@@ -239,7 +224,83 @@ def collection_sources(indicator):
         "Comex Stat": (
             "Comex Stat: exportacoes, importacoes, saldo_comercial", "Comex Stat",
         ),
+        "SENATRAN/RENAVAM": ("SENATRAN/RENAVAM: frota", "SENATRAN/RENAVAM"),
+        "SENATRAN/RENAINF": ("SENATRAN/RENAINF: infracoes", "SENATRAN/RENAINF"),
+        "EPE": ("EPE: energia", "EPE"),
+        "Tesouro Transparente": ("Tesouro Transparente: FPM", "Tesouro Transparente"),
+        "SEPLAN-MA/IMESC": ("SEPLAN-MA/IMESC: IDHM", "SEPLAN-MA/IMESC"),
+        "Portal da Transparência": (
+            "Portal da Transparência: transferencias, convenios", "Portal da Transparência",
+        ),
     }.get(indicator["source"])
+
+
+def _format_brasilia_timestamp(value):
+    timestamp = pd.to_datetime(value, errors="coerce", utc=True)
+    if pd.isna(timestamp):
+        return "-"
+    return timestamp.tz_convert("America/Sao_Paulo").strftime("%d/%m/%Y %H:%M")
+
+
+def public_update_rows(database, today=None):
+    today = today or pd.Timestamp.now(tz="America/Sao_Paulo").date()
+    rows = []
+    for indicator in CATALOG:
+        active = indicator["collection_status"] == "Coleta automática ativa"
+        if indicator["id"] == "idh":
+            observation = database.latest_public_observation(
+                indicator["id"], municipality="Maranhão",
+            )
+        else:
+            observation = database.latest_public_observation(indicator["id"])
+        run_sources = collection_sources(indicator) if active else None
+        latest_run = None
+        if run_sources:
+            latest_run = database.latest_run(run_sources[0]) or database.latest_run(run_sources[1])
+
+        if not active:
+            collection_result = "Sem coleta automática validada"
+            frequency = "Não validada"
+            freshness = "Não avaliada"
+        else:
+            collection_result = "Aguardando primeira tentativa"
+            frequency = indicator["frequency"]
+            expected_days = FRESHNESS_WINDOWS.get(indicator["frequency"], 365)
+            freshness = f"Sem observações oficiais (janela interna: {expected_days} dias)"
+            if latest_run:
+                status_labels = {
+                    "success": "Concluída",
+                    "failed": "Falhou",
+                    "running": "Em andamento",
+                }
+                collection_result = status_labels.get(latest_run["status"], latest_run["status"])
+                if latest_run["status"] == "success" and latest_run["detail"]:
+                    collection_result = "Concluída com alerta"
+            if observation:
+                freshness = reference_freshness(
+                    observation["reference_date"], indicator["frequency"], today,
+                )
+                freshness += f" (janela interna: {expected_days} dias)"
+
+        rows.append({
+            "indicator": indicator["name"],
+            "source": indicator["source"],
+            "frequency": frequency,
+            "reference": (
+                format_reference(observation["reference_date"], indicator["frequency"])
+                if observation else "-"
+            ),
+            "municipality": observation["municipality"] if observation else "-",
+            "last_attempt": (
+                _format_brasilia_timestamp(
+                    latest_run.get("ended_at") or latest_run.get("started_at")
+                )
+                if latest_run else "-"
+            ),
+            "collection_result": collection_result,
+            "freshness": freshness,
+        })
+    return rows
 
 
 header = dbc.Navbar(
@@ -357,10 +418,39 @@ app.layout = html.Div([
         dbc.Tabs([
             dbc.Tab([
                 dbc.Row([
-                    dbc.Col(html.Div(
-                        dcc.Graph(id="series-chart", responsive=True),
-                        role="group", **{"aria-label": "Gráfico da série temporal do indicador selecionado"},
-                    ), lg=8),
+                    dbc.Col([
+                        dbc.Row([
+                            dbc.Col(dbc.Card(dbc.CardBody([
+                                html.Small("Valor mais recente"),
+                                html.H3(id="series-latest-value", className="mb-1"),
+                                html.Div(id="series-latest-reference", className="metric-reference"),
+                            ]), className="metric-card h-100"), md=6),
+                            dbc.Col(dbc.Card(dbc.CardBody([
+                                html.Small("Período anterior"),
+                                html.H3(id="series-previous-value", className="mb-1"),
+                                html.Div(id="series-previous-detail", className="metric-reference"),
+                            ]), className="metric-card h-100"), md=6),
+                        ], className="g-3 mb-3"),
+                        html.H5("Histórico de valores", className="section-heading"),
+                        dash_table.DataTable(
+                            id="series-observations",
+                            data=[],
+                            columns=[
+                                {"name": "Referência", "id": "reference"},
+                                {"name": "Valor", "id": "value"},
+                            ],
+                            page_size=12,
+                            style_table={"overflowX": "auto"},
+                            style_cell={
+                                "textAlign": "left", "padding": "8px",
+                                "minWidth": "110px", "whiteSpace": "normal",
+                            },
+                            style_header={"fontWeight": "bold", "backgroundColor": "#e9f5ee"},
+                            style_data_conditional=[
+                                {"if": {"row_index": "odd"}, "backgroundColor": "#f6faf7"},
+                            ],
+                        ),
+                    ], lg=8),
                     dbc.Col([
                         html.H5("Sobre este indicador", className="section-heading mt-3"),
                         html.Div(id="data-quality", className="quality-note"),
@@ -382,11 +472,11 @@ app.layout = html.Div([
                         html.Div(id="collection-health", className="quality-note quality-neutral mt-3"),
                     ], lg=4, className="indicator-info"),
                 ], className="g-3"),
-            ], label="Visão completa"),
+            ], label="Visão completa", tab_id="full-view"),
             dbc.Tab([
                 html.P(
-                    "Consulte indicadores com coleta oficial ativa nas APIs do BCB, IBGE/SIDRA, "
-                    "SICONFI e Comex Stat. Escolha tema, indicador, local e intervalo.",
+                    "Consulte indicadores com coleta oficial ativa no BCB, IBGE/SIDRA, SICONFI, "
+                    "Comex Stat, SENATRAN/RENAVAM e EPE. Escolha tema, indicador, local e intervalo.",
                     className="section-caption mb-3",
                 ),
                 dbc.Row([
@@ -471,15 +561,33 @@ app.layout = html.Div([
                         {"name": "Coletado em", "id": "collected_at"},
                         {"name": "Código IBGE", "id": "municipality_code"},
                     ], data=[], page_size=10,
-                    style_table={"overflowX": "auto"},
-                    style_cell={"textAlign": "left", "padding": "7px", "fontSize": "0.85rem", "maxWidth": "160px", "overflow": "hidden", "textOverflow": "ellipsis"},
-                    style_header={"fontWeight": "bold", "backgroundColor": "#e9f5ee"},
+                    style_table={"overflowX": "auto", "width": "100%"},
+                    style_cell={
+                        "textAlign": "left", "padding": "8px", "fontSize": "0.85rem",
+                        "minWidth": "100px", "height": "auto", "whiteSpace": "normal",
+                        "lineHeight": "1.35",
+                    },
+                    style_cell_conditional=[
+                        {"if": {"column_id": "source_url"}, "minWidth": "240px", "maxWidth": "360px", "wordBreak": "break-all"},
+                        {"if": {"column_id": "collected_at"}, "minWidth": "150px"},
+                    ],
+                    style_header={
+                        "fontWeight": "bold", "backgroundColor": "#e9f5ee",
+                        "whiteSpace": "normal", "height": "auto", "lineHeight": "1.3",
+                    },
+                    style_data_conditional=[
+                        {"if": {"row_index": "odd"}, "backgroundColor": "#f6faf7"},
+                    ],
                 ),
-            ], label="Consultar por período"),
-        ], class_name="period-tabs mt-3"),
+            ], label="Consultar por período", tab_id="period-query"),
+        ], id="main-tabs", active_tab="full-view", class_name="period-tabs mt-3"),
         dbc.Accordion([
             dbc.AccordionItem([
-                html.P("Compare os dois períodos mais recentes do PIB ou da população estimada.", className="section-caption"),
+                html.P(
+                    "Compare os dois períodos disponíveis mais recentes para cada indicador municipal. "
+                    "Dados sintéticos só aparecem quando a opção correspondente é ativada.",
+                    className="section-caption",
+                ),
                 dbc.Row([
                     dbc.Col([
                         dbc.Label("Indicador", html_for="compare-indicator"),
@@ -523,13 +631,23 @@ app.layout = html.Div([
                     ),
                 ], width="auto"), className="mb-2"),
                 html.Div(id="comparison-period", className="small text-muted mt-2"),
+                html.Div(id="comparison-source-info", className="small text-muted mb-2"),
                 dcc.Graph(id="municipal-comparison-chart", responsive=True),
                 dash_table.DataTable(
                     id="municipal-comparison-table",
                     columns=[], data=[], page_size=10, sort_action="native",
-                    style_table={"overflowX": "auto"},
-                    style_cell={"textAlign": "left", "padding": "8px"},
-                    style_header={"fontWeight": "bold", "backgroundColor": "#e9f5ee"},
+                    style_table={"overflowX": "auto", "width": "100%"},
+                    style_cell={
+                        "textAlign": "left", "padding": "8px", "minWidth": "110px",
+                        "height": "auto", "whiteSpace": "normal", "lineHeight": "1.35",
+                    },
+                    style_header={
+                        "fontWeight": "bold", "backgroundColor": "#e9f5ee",
+                        "whiteSpace": "normal", "height": "auto", "lineHeight": "1.3",
+                    },
+                    style_data_conditional=[
+                        {"if": {"row_index": "odd"}, "backgroundColor": "#f6faf7"},
+                    ],
                 ),
             ], title="Comparar municípios", item_id="municipal-comparison"),
             dbc.AccordionItem([
@@ -577,16 +695,6 @@ app.layout = html.Div([
                     dcc.Graph(id="municipal-ranking-chart", responsive=True),
                     role="group", **{"aria-label": "Gráfico de ranking municipal para o indicador e período selecionados"},
                 ),
-                html.H5("Mapa dos municípios", className="section-heading mt-4"),
-                html.P(
-                    "Dados municipais observados, identificados pelo código IBGE. O PIB por habitante é nominal e não foi corrigido pela inflação. A escala de cor vai do percentil 2 ao 95; passe o cursor para valores completos. Malhas: IBGE.",
-                    className="section-caption",
-                ),
-                html.Div(id="municipal-map-status", className="small text-muted mb-2"),
-                html.Div(
-                    dcc.Graph(id="municipal-map", responsive=True),
-                    role="group", **{"aria-label": "Mapa coroplético dos municípios do Maranhão"},
-                ),
                 dash_table.DataTable(
                     id="municipal-ranking-table",
                     columns=[
@@ -596,9 +704,18 @@ app.layout = html.Div([
                         {"name": "Valor", "id": "value"},
                     ],
                     data=[], page_size=10, sort_action="native",
-                    style_table={"overflowX": "auto"},
-                    style_cell={"textAlign": "left", "padding": "8px"},
-                    style_header={"fontWeight": "bold", "backgroundColor": "#e9f5ee"},
+                    style_table={"overflowX": "auto", "width": "100%"},
+                    style_cell={
+                        "textAlign": "left", "padding": "8px", "minWidth": "110px",
+                        "height": "auto", "whiteSpace": "normal", "lineHeight": "1.35",
+                    },
+                    style_header={
+                        "fontWeight": "bold", "backgroundColor": "#e9f5ee",
+                        "whiteSpace": "normal", "height": "auto", "lineHeight": "1.3",
+                    },
+                    style_data_conditional=[
+                        {"if": {"row_index": "odd"}, "backgroundColor": "#f6faf7"},
+                    ],
                 ),
             ], title="Ranking municipal", item_id="municipal-ranking"),
             dbc.AccordionItem([
@@ -613,9 +730,19 @@ app.layout = html.Div([
                         {"name": column, "id": column, "presentation": "markdown" if column == "Abrir fonte" else "input"}
                         for column in catalog_frame().columns
                     ],
-                    page_size=10, style_table={"overflowX": "auto"},
-                    style_cell={"textAlign": "left", "padding": "8px", "minWidth": "120px", "maxWidth": "320px", "whiteSpace": "normal"},
-                    style_header={"fontWeight": "bold", "backgroundColor": "#e9f5ee"},
+                    page_size=10, style_table={"overflowX": "auto", "width": "100%"},
+                    style_cell={
+                        "textAlign": "left", "padding": "8px", "minWidth": "120px",
+                        "maxWidth": "320px", "height": "auto", "whiteSpace": "normal",
+                        "lineHeight": "1.35",
+                    },
+                    style_header={
+                        "fontWeight": "bold", "backgroundColor": "#e9f5ee",
+                        "whiteSpace": "normal", "height": "auto", "lineHeight": "1.3",
+                    },
+                    style_data_conditional=[
+                        {"if": {"row_index": "odd"}, "backgroundColor": "#f6faf7"},
+                    ],
                 ),
             ], title="Fontes e metodologia", item_id="catalog"),
         ], start_collapsed=True, always_open=True, class_name="advanced-sections mt-4"),
@@ -654,6 +781,11 @@ def update_query_indicator_options(theme, selected_indicator):
     State("municipality", "value"),
 )
 def update_geography_options(indicator_id, include_demo, selected_municipality):
+    if indicator_id in NATIONAL_INDICATORS:
+        options = [{"label": "Brasil (série nacional)", "value": "Brasil"}]
+        selected = "Brasil"
+        return options, selected
+
     municipalities = {"Maranhão"}
     data = db.municipal_observations(indicator_id, bool(include_demo))
     municipalities.update(data["municipality"].dropna().unique())
@@ -823,7 +955,9 @@ def update_period_query(indicator_id, municipality, start_date, end_date):
 
 
 @app.callback(
-    Output("series-chart", "figure"),
+    Output("series-latest-value", "children"), Output("series-latest-reference", "children"),
+    Output("series-previous-value", "children"), Output("series-previous-detail", "children"),
+    Output("series-observations", "data"), Output("series-observations", "columns"),
     Output("frequency", "children"), Output("source", "children"), Output("method", "children"),
     Output("coverage", "children"), Output("collection-status", "children"),
     Output("indicator-context", "children"), Output("series-reference", "children"),
@@ -849,6 +983,14 @@ def update_dashboard(indicator_id, municipality, _, include_demo):
         "Comex Stat": (
             "Comex Stat: exportacoes, importacoes, saldo_comercial", "Comex Stat",
         ),
+        "SENATRAN/RENAVAM": ("SENATRAN/RENAVAM: frota", "SENATRAN/RENAVAM"),
+        "SENATRAN/RENAINF": ("SENATRAN/RENAINF: infracoes", "SENATRAN/RENAINF"),
+        "EPE": ("EPE: energia", "EPE"),
+        "Tesouro Transparente": ("Tesouro Transparente: FPM", "Tesouro Transparente"),
+        "SEPLAN-MA/IMESC": ("SEPLAN-MA/IMESC: IDHM", "SEPLAN-MA/IMESC"),
+        "Portal da Transparência": (
+            "Portal da Transparência: transferencias, convenios", "Portal da Transparência",
+        ),
     }.get(indicator["source"])
     latest_run = None
     if run_sources:
@@ -865,25 +1007,25 @@ def update_dashboard(indicator_id, municipality, _, include_demo):
             if latest_run["status"] != "success" or latest_run["detail"]
             else "quality-success"
         )
+    table_columns = [
+        {"name": "Referência", "id": "reference"},
+        {"name": f"Valor ({indicator['unit']})" if indicator["unit"] else "Valor", "id": "value"},
+    ]
     if data.empty:
-        fig = px.line(title="Sem observações disponíveis para este recorte", template="plotly_white")
         quality_message = (
             "A série disponível é nacional e não representa exclusivamente o Maranhão."
             if indicator_id in NATIONAL_INDICATORS
             else "Sem observações disponíveis para este recorte. Tente habilitar os dados de demonstração ou aguarde a próxima coleta."
         )
         return (
-            fig, indicator["frequency"], indicator["source"], indicator["method"],
+            "-", "Sem referência disponível", "-", "Sem período anterior para comparação.",
+            [], table_columns,
+            indicator["frequency"], indicator["source"], indicator["method"],
             indicator["coverage"], indicator["collection_status"], indicator["context"],
             indicator["series_reference"], indicator["source_url"],
             quality_message, "quality-note quality-neutral", "-", "-", "0",
             collection_health, f"quality-note {collection_health_style} mt-3",
         )
-    fig = px.line(
-        data, x="reference_date", y="value", markers=True, title=indicator["name"],
-        labels={"value": indicator["unit"], "reference_date": "Referência"}, template="plotly_white",
-    )
-    fig.update_layout(template="plotly_white", margin=dict(l=20, r=20, t=55, b=20))
     is_demo = data["source_url"].str.startswith("demo://")
     if is_demo.all():
         quality, quality_style = "Dados sintéticos de demonstração; não são valores oficiais.", "quality-warning"
@@ -894,10 +1036,35 @@ def update_dashboard(indicator_id, municipality, _, include_demo):
     else:
         quality, quality_style = "Fonte registrada; validação oficial pendente.", "quality-neutral"
     latest = data.iloc[-1]
+    latest_value = f"{format_value(latest['value'])} {indicator['unit']}".strip()
+    latest_reference_label = f"Referência: {format_reference(latest['reference_date'], indicator['frequency'])}"
+    previous_value = "-"
+    previous_detail = "Sem período anterior para comparação."
+    if len(data) > 1:
+        previous = data.iloc[-2]
+        previous_value = f"{format_value(previous['value'])} {indicator['unit']}".strip()
+        difference = float(latest["value"]) - float(previous["value"])
+        difference_unit = "p.p." if indicator["unit"] == "%" else indicator["unit"]
+        difference_value = f"{format_value(difference)} {difference_unit}".strip()
+        if difference >= 0:
+            difference_value = f"+{difference_value}"
+        previous_reference = format_reference(previous["reference_date"], indicator["frequency"])
+        previous_detail = (
+            f"Referência: {previous_reference} · Diferença vs. período anterior: {difference_value}"
+        )
+    table_data = [
+        {
+            "reference": format_reference(row["reference_date"], indicator["frequency"]),
+            "value": format_value(row["value"]),
+        }
+        for _, row in data.iloc[::-1].iterrows()
+    ]
     latest_collection = pd.to_datetime(data["collected_at"], errors="coerce").max()
     collection_label = latest_collection.strftime("%d/%m/%Y %H:%M") if pd.notna(latest_collection) else "-"
     return (
-        fig, indicator["frequency"], indicator["source"], indicator["method"],
+        latest_value, latest_reference_label, previous_value, previous_detail,
+        table_data, table_columns,
+        indicator["frequency"], indicator["source"], indicator["method"],
         indicator["coverage"], indicator["collection_status"], indicator["context"],
         indicator["series_reference"], indicator["source_url"],
         quality, f"quality-note {quality_style}",
@@ -988,6 +1155,57 @@ def update_municipality_options(indicator_id, include_demo, selected_municipalit
     return options, selected
 
 
+def indicator_source_name(indicator_id, indicator):
+    if indicator_id == "pib_per_capita":
+        return "IBGE/SIDRA"
+    return indicator["source"] if indicator is not None else "Fonte não identificada"
+
+
+@app.callback(
+    Output("comparison-source-info", "children"),
+    Input("compare-indicator", "value"),
+    Input("include-demo", "value"),
+)
+def update_comparison_source_info(indicator_id, include_demo):
+    if indicator_id == "pib_per_capita":
+        name = "PIB municipal por habitante"
+        unit = "R$ correntes por habitante"
+        source = "IBGE/SIDRA"
+        coverage = "Municípios do Maranhão com PIB e população no mesmo ano"
+        reference = "Derivado: PIB SIDRA 5938/37 dividido por população SIDRA 6579/9324"
+    else:
+        indicator = next((item for item in CATALOG if item["id"] == indicator_id), None)
+        if indicator is None:
+            return "Indicador municipal inválido."
+        name = indicator["name"]
+        unit = indicator["unit"]
+        source = indicator["source"]
+        coverage = indicator["coverage"]
+        reference = indicator["series_reference"]
+
+    data = municipal_indicator_data(indicator_id, bool(include_demo))
+    quality = "Sem dados municipais disponíveis."
+    if not data.empty:
+        source_urls = data["source_url"].dropna().astype(str).unique()
+        if all(url.startswith("demo://") for url in source_urls):
+            quality = "Dados sintéticos de demonstração; não são valores oficiais."
+        elif any(url.startswith("demo://") for url in source_urls):
+            quality = "Série contém dados sintéticos; use com cautela."
+        else:
+            quality = "Observações municipais registradas a partir de fonte pública."
+
+    return [
+        html.Strong(f"{name}"),
+        html.Span(f" | Fonte: {source}"),
+        html.Span(f" | Unidade: {unit}"),
+        html.Span(f" | Cobertura: {coverage}"),
+        html.Br(),
+        html.Span(f"Série: {reference}"),
+        html.Br(),
+        html.Span(f"Qualidade: {quality}"),
+    ]
+
+
 @app.callback(
     Output("municipal-comparison-chart", "figure"), Output("comparison-period", "children"),
     Output("municipal-comparison-table", "columns"), Output("municipal-comparison-table", "data"),
@@ -1044,7 +1262,15 @@ def update_municipal_comparison(indicator_id, selected_municipalities, _, compar
             template="plotly_white",
         )
         fig.update_traces(texttemplate="%{x:+.1f}%", textposition="outside", cliponaxis=False)
-        description = f"Variação percentual entre {period_labels[-2]} e {period_labels[-1]}. Fonte: IBGE/SIDRA."
+        description = (
+            f"Variação percentual entre {period_labels[-2]} e {period_labels[-1]}. "
+            f"Fonte: {indicator_source_name(indicator_id, indicator)}."
+            + (
+                " Série sintética incluída; não oficial."
+                if data["source_url"].astype(str).str.startswith("demo://").any()
+                else ""
+            )
+        )
         table_columns = [
             {"name": "Município", "id": "municipality"},
             {"name": "Código IBGE", "id": "municipality_code"},
@@ -1061,7 +1287,15 @@ def update_municipal_comparison(indicator_id, selected_municipalities, _, compar
             template="plotly_white",
         )
         fig.update_traces(texttemplate="%{x:,.0f}", textposition="outside", cliponaxis=False)
-        description = f"Valores de {period_labels[-2]} e {period_labels[-1]}. Fonte: IBGE/SIDRA."
+        description = (
+            f"Valores de {period_labels[-2]} e {period_labels[-1]}. "
+            f"Fonte: {indicator_source_name(indicator_id, indicator)}."
+            + (
+                " Série sintética incluída; não oficial."
+                if data["source_url"].astype(str).str.startswith("demo://").any()
+                else ""
+            )
+        )
         table_columns = [
             {"name": "Município", "id": "municipality"},
             {"name": "Código IBGE", "id": "municipality_code"},
@@ -1151,69 +1385,6 @@ def update_municipal_ranking(indicator_id, reference_period, municipality_search
         for name, code, value in zip(table_source["municipality"], table_source["municipality_code"], table_source["value"])
     ]
     return fig, status, table_data
-
-
-@app.callback(
-    Output("municipal-map", "figure"), Output("municipal-map-status", "children"),
-    Input("ranking-indicator", "value"), Input("ranking-period", "value"),
-    Input("ranking-search", "value"), Input("include-demo", "value"),
-    Input("refresh", "n_clicks"),
-)
-@_serialize_plotly_callback
-def update_municipal_map(indicator_id, reference_period, municipality_search, include_demo, _):
-    data = municipal_indicator_data(indicator_id, bool(include_demo))
-    if not reference_period or data.empty:
-        return px.choropleth(title="Sem dados municipais para mapear", template="plotly_white"), "Sem período de referência disponível."
-
-    data = data[data["reference_date"] == reference_period].copy()
-    search = (municipality_search or "").strip()
-    if search:
-        normalized_search = _normalize_municipality(search)
-        normalized_names = data["municipality"].map(_normalize_municipality)
-        data = data[normalized_names.str.contains(normalized_search, regex=False, na=False)]
-    data["municipality_code"] = data["municipality_code"].astype("string").str.zfill(7)
-    data = data.dropna(subset=["municipality_code", "value"])
-    if data.empty:
-        return px.choropleth(
-            title="Sem dados com código IBGE para o recorte selecionado", template="plotly_white",
-        ), "Sem códigos IBGE disponíveis para o recorte."
-
-    indicator_label = {
-        "pib": "PIB municipal (R$ milhões)",
-        "populacao": "População estimada",
-        "pib_per_capita": "PIB por habitante (R$ correntes)",
-    }.get(indicator_id, indicator_id)
-    lower_bound = float(data["value"].quantile(0.02))
-    upper_bound = float(data["value"].quantile(0.95))
-    color_range = [lower_bound, upper_bound] if upper_bound > lower_bound else None
-    figure = px.choropleth(
-        data,
-        geojson=MAP_GEOJSON,
-        locations="municipality_code",
-        featureidkey="properties.code",
-        color="value",
-        hover_name="municipality",
-        hover_data={"municipality_code": True, "value": ":,.2f", "reference_date": True},
-        color_continuous_scale=["#b7d8bf", "#7fb68d", "#43875a", "#104638"],
-        range_color=color_range,
-        labels={"value": indicator_label, "municipality_code": "Código IBGE", "reference_date": "Referência"},
-        title=f"{indicator_label} — {reference_period[:4]}",
-        template="plotly_white",
-    )
-    figure.update_traces(marker_line_color="#355b49", marker_line_width=1.2)
-    figure.update_geos(
-        visible=True,
-        showcoastlines=False,
-        showland=False,
-        showframe=False,
-        bgcolor="rgba(0,0,0,0)",
-        projection_type="mercator",
-        lonaxis_range=[-49.2, -41.3],
-        lataxis_range=[-10.7, -0.6],
-    )
-    figure.update_layout(template="plotly_white", margin=dict(l=0, r=0, t=55, b=0))
-    status = f"Referência: {reference_period[:4]} — {reference_freshness(reference_period, 'Anual')}. Exibindo {len(data)} município(s)."
-    return figure, status
 
 
 @app.callback(
